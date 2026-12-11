@@ -47,14 +47,14 @@ export class WaveformVisualizer {
     this.bufL = new Float32Array(len);
     this.bufR = new Float32Array(len);
 
-    if (this.reducedMotion) {
-      this._drawFrame();
-      return;
-    }
-
     if (this.rafId) cancelAnimationFrame(this.rafId);
-    const loop = () => {
-      this._drawFrame();
+    let lastDraw = 0;
+    const minInterval = this.reducedMotion ? 33 : 0; // 30fps calm scope if OS disables animations, 60fps otherwise
+    const loop = (ts) => {
+      if (!minInterval || ts - lastDraw >= minInterval) {
+        this._drawFrame();
+        lastDraw = ts;
+      }
       this.rafId = requestAnimationFrame(loop);
     };
     this.rafId = requestAnimationFrame(loop);

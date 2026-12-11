@@ -148,8 +148,7 @@ export class WaveformAudioEngine {
     limiter.attack.setValueAtTime(0.001, t0);
     limiter.release.setValueAtTime(0.1, t0);
 
-    // Dual-channel analysers for stereo oscilloscope
-    const splitter = ctx.createChannelSplitter(2);
+    // Dual-channel analysers wired in series on discrete L & R channels
     const analyserL = ctx.createAnalyser();
     const analyserR = ctx.createAnalyser();
     analyserL.fftSize = 2048;
@@ -184,24 +183,16 @@ export class WaveformAudioEngine {
     lfoDepthL.connect(modGainL.gain);
     lfoDepthR.connect(modGainR.gain);
 
-    modGainL.connect(merger, 0, 0);
-    modGainR.connect(merger, 0, 1);
+    // In-series analysers -> discrete stereo merger inputs (0=L, 1=R)
+    modGainL.connect(analyserL);
+    modGainR.connect(analyserR);
+    analyserL.connect(merger, 0, 0);
+    analyserR.connect(merger, 0, 1);
 
-    // Merger -> Master -> Limiter -> Destination + Splitter -> Analysers
+    // Merger -> Master -> Limiter -> Destination
     merger.connect(master);
     master.connect(limiter);
     limiter.connect(ctx.destination);
-
-    limiter.connect(splitter);
-    splitter.connect(analyserL, 0);
-    splitter.connect(analyserR, 1);
-
-    // Ensure Chromium/WebKit always pulls the splitter -> analyser branch
-    const silentSink = ctx.createGain();
-    silentSink.gain.setValueAtTime(0, t0);
-    analyserL.connect(silentSink);
-    analyserR.connect(silentSink);
-    silentSink.connect(ctx.destination);
 
     // Phase-coherent synchronized startup
     osc1.start(t0);
@@ -232,7 +223,6 @@ export class WaveformAudioEngine {
       merger,
       master,
       limiter,
-      splitter,
       analyserL,
       analyserR,
     };
