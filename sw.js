@@ -1,10 +1,12 @@
-const CACHE_NAME = 'waveform-lab-v4';
+const CACHE_NAME = 'waveform-lab-v5';
 const ASSETS = [
   './',
   './index.html',
   './styles.css',
   './js/app.js',
   './js/audio.js',
+  './js/dsp-worklet.js',
+  './js/harmonics.js',
   './js/visualizer.js',
   './manifest.json',
   './assets/icon.svg',

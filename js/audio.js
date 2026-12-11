@@ -1,19 +1,26 @@
 /**
- * Stereo & Binaural Web Audio DSP Engine
- * - Explicit 2-channel ChannelMergerNode routing for true L/R binaural separation
- * - Continuous stereo-width crossfeed matrix (0 = mono speaker sum, 1 = pure binaural)
- * - Complementary anti-phase LFO spatial modulation for headphone users
- * - Sample-synchronous oscillator startup for phase coherence
- * - Brick-wall peak limiter (-2 dBFS, 20:1) before destination
- * - Dual AnalyserNodes (L & R) for real-time stereo oscilloscope rendering
+ * Clean Mobile & Desktop Stereo DSP Engine
+ * - Primary engine: AudioWorkletProcessor (double-precision phase accumulators,
+ *   per-sample clickless smoothing, deterministic headroom normalization, -1.5 dBFS soft ceiling)
+ * - Automatic fallback: clean native OscillatorNode graph (with cancelScheduledValues & Nyquist guard)
+ * - Hardware Range Profile band-limiting filters (2nd-order Butterworth HPF + LPF)
+ *   to eliminate sub-bass phone speaker rattle and high-pitched DAC/aliasing noise
+ * - AudioContext({ latencyHint: 'playback' }) for glitch-free mobile buffering
  */
+
+import { HARDWARE_PROFILES } from './harmonics.js';
 
 export class WaveformAudioEngine {
   constructor() {
     this.ctx = null;
     this.nodes = null;
     this.isRunning = false;
+    this.engineMode = 'worklet'; // 'worklet' | 'native'
     this.onStateChange = null;
+    this.analyserL = null;
+    this.analyserR = null;
+    this._workletLoaded = false;
+
     this.params = {
       carrier: 62.64,
       beat: 7.83,
@@ -23,20 +30,28 @@ export class WaveformAudioEngine {
       lowBoost: 1.0,
       oct: 0.0,
       vol: 0.25,
+      profile: 'studio',
     };
   }
 
+  getProfile(profileId = this.params.profile) {
+    return HARDWARE_PROFILES[profileId] || HARDWARE_PROFILES.studio;
+  }
+
   getFrequencies(carrier = this.params.carrier, beat = this.params.beat) {
-    const f1 = Math.max(20, carrier - beat / 2);
-    const f2 = carrier + beat / 2;
-    return { f1, f2 };
+    const sr = this.ctx ? this.ctx.sampleRate : 48000;
+    const nyquistGuard = Math.min(2000, sr * 0.5 - 500);
+    const f1 = Math.max(20, Math.min(nyquistGuard, carrier - beat / 2));
+    const f2 = Math.max(20, Math.min(nyquistGuard, carrier + beat / 2));
+    const fOct = Math.max(40, Math.min(nyquistGuard, carrier * 2));
+    return { f1, f2, fOct };
   }
 
   async start(initialParams = this.params) {
     this.params = { ...this.params, ...initialParams };
 
     if (this.isRunning && this.ctx) {
-      if (this.ctx.state === 'suspended') {
+      if (this.ctx.state === 'suspended' || this.ctx.state === 'interrupted') {
         await this.ctx.resume();
       }
       this.updateParams(this.params);
@@ -49,34 +64,137 @@ export class WaveformAudioEngine {
     }
 
     if (!this.ctx || this.ctx.state === 'closed') {
-      this.ctx = new AudioCtx();
+      try {
+        this.ctx = new AudioCtx({ latencyHint: 'playback' });
+      } catch {
+        this.ctx = new AudioCtx();
+      }
+      this._workletLoaded = false;
       this.ctx.addEventListener('statechange', () => {
         if (typeof this.onStateChange === 'function') {
-          this.onStateChange(this.ctx ? this.ctx.state : 'closed', this.isRunning);
+          this.onStateChange(this.ctx ? this.ctx.state : 'closed', this.isRunning, this.engineMode);
         }
       });
     }
 
-    // Mobile iOS/Android autoplay unlock
-    if (this.ctx.state === 'suspended') {
+    if (this.ctx.state === 'suspended' || this.ctx.state === 'interrupted') {
       await this.ctx.resume();
     }
 
-    this._buildGraph();
+    const canUseWorklet = Boolean(this.ctx.audioWorklet && typeof AudioWorkletNode !== 'undefined');
+    if (canUseWorklet) {
+      try {
+        if (!this._workletLoaded) {
+          const workletUrl = new URL('./dsp-worklet.js', import.meta.url);
+          await this.ctx.audioWorklet.addModule(workletUrl);
+          this._workletLoaded = true;
+        }
+        this._buildWorkletGraph();
+        this.engineMode = 'worklet';
+      } catch (err) {
+        console.warn('AudioWorklet unavailable, falling back to clean native graph:', err);
+        this._buildNativeGraph();
+        this.engineMode = 'native';
+      }
+    } else {
+      this._buildNativeGraph();
+      this.engineMode = 'native';
+    }
+
     this.isRunning = true;
 
     if (typeof this.onStateChange === 'function') {
-      this.onStateChange(this.ctx.state, this.isRunning);
+      this.onStateChange(this.ctx.state, this.isRunning, this.engineMode);
     }
   }
 
-  _buildGraph() {
+  _createOutputChain(t0) {
+    const ctx = this.ctx;
+    const profile = this.getProfile();
+
+    // 2nd-order Butterworth HPF (blocks DC offset & sub-bass speaker rattle)
+    const hpf = ctx.createBiquadFilter();
+    hpf.type = 'highpass';
+    hpf.frequency.setValueAtTime(profile.hpfHz, t0);
+    hpf.Q.setValueAtTime(0.7071, t0);
+
+    // 2nd-order Butterworth LPF (eliminates high-pitched DAC/switching/aliasing whine)
+    const lpf = ctx.createBiquadFilter();
+    lpf.type = 'lowpass';
+    lpf.frequency.setValueAtTime(profile.lpfHz, t0);
+    lpf.Q.setValueAtTime(0.7071, t0);
+
+    // Discrete L/R split -> in-series analysers -> merger -> destination
+    // Keeps analysers directly in the live stereo signal path
+    const splitter = ctx.createChannelSplitter(2);
+    const analyserL = ctx.createAnalyser();
+    const analyserR = ctx.createAnalyser();
+    analyserL.fftSize = 2048;
+    analyserR.fftSize = 2048;
+    analyserL.smoothingTimeConstant = 0.8;
+    analyserR.smoothingTimeConstant = 0.8;
+
+    const merger = ctx.createChannelMerger(2);
+
+    hpf.connect(lpf);
+    lpf.connect(splitter);
+    splitter.connect(analyserL, 0);
+    splitter.connect(analyserR, 1);
+    analyserL.connect(merger, 0, 0);
+    analyserR.connect(merger, 0, 1);
+    merger.connect(ctx.destination);
+
+    this.analyserL = analyserL;
+    this.analyserR = analyserR;
+
+    return { hpf, lpf, splitter, analyserL, analyserR, merger };
+  }
+
+  _buildWorkletGraph() {
     const ctx = this.ctx;
     const t0 = ctx.currentTime;
-    const { carrier, beat, stereoWidth, modRate, modDepth, lowBoost, oct, vol } = this.params;
-    const { f1, f2 } = this.getFrequencies(carrier, beat);
+    const out = this._createOutputChain(t0);
 
-    // Oscillators
+    const workletNode = new AudioWorkletNode(ctx, 'waveform-synth-processor', {
+      numberOfInputs: 0,
+      numberOfOutputs: 1,
+      outputChannelCount: [2],
+    });
+
+    workletNode.connect(out.hpf);
+
+    const { f1, f2, fOct } = this.getFrequencies();
+    workletNode.port.postMessage({
+      type: 'params',
+      immediate: true,
+      payload: {
+        f1,
+        f2,
+        fOct,
+        stereoWidth: this.params.stereoWidth,
+        modRate: this.params.modRate,
+        modDepth: this.params.modDepth,
+        lowBoost: this.params.lowBoost,
+        oct: this.params.oct,
+        vol: this.params.vol,
+        active: 1.0,
+      },
+    });
+
+    this.nodes = {
+      type: 'worklet',
+      workletNode,
+      ...out,
+    };
+  }
+
+  _buildNativeGraph() {
+    const ctx = this.ctx;
+    const t0 = ctx.currentTime;
+    const { stereoWidth, modRate, modDepth, lowBoost, oct, vol } = this.params;
+    const { f1, f2, fOct } = this.getFrequencies();
+    const out = this._createOutputChain(t0);
+
     const osc1 = ctx.createOscillator();
     const osc2 = ctx.createOscillator();
     const oscOct = ctx.createOscillator();
@@ -89,74 +207,46 @@ export class WaveformAudioEngine {
 
     osc1.frequency.setValueAtTime(f1, t0);
     osc2.frequency.setValueAtTime(f2, t0);
-    oscOct.frequency.setValueAtTime(carrier * 2, t0);
+    oscOct.frequency.setValueAtTime(fOct, t0);
     lfo.frequency.setValueAtTime(Math.max(0.01, modRate), t0);
 
-    // Per-oscillator base gains
     const g1 = ctx.createGain();
     const g2 = ctx.createGain();
     const gOct = ctx.createGain();
     g1.gain.setValueAtTime(0.5 * lowBoost, t0);
     g2.gain.setValueAtTime(0.5, t0);
-    gOct.gain.setValueAtTime(oct, t0);
+    gOct.gain.setValueAtTime(0.5 * oct, t0);
 
-    // Crossfeed stereo-width matrix:
-    // L = g1 * (0.5 + 0.5*w) + g2 * (0.5*(1 - w)) + 0.5 * gOct
-    // R = g2 * (0.5 + 0.5*w) + g1 * (0.5*(1 - w)) + 0.5 * gOct
     const direct = 0.5 + 0.5 * stereoWidth;
     const cross = 0.5 * (1 - stereoWidth);
     const g1ToL = ctx.createGain();
     const g1ToR = ctx.createGain();
     const g2ToL = ctx.createGain();
     const g2ToR = ctx.createGain();
-    const octToL = ctx.createGain();
-    const octToR = ctx.createGain();
     g1ToL.gain.setValueAtTime(direct, t0);
     g1ToR.gain.setValueAtTime(cross, t0);
     g2ToR.gain.setValueAtTime(direct, t0);
     g2ToL.gain.setValueAtTime(cross, t0);
-    octToL.gain.setValueAtTime(0.5, t0);
-    octToR.gain.setValueAtTime(0.5, t0);
 
-    // Stereo spatial modulation gains (anti-phase LFO on L and R)
-    const effectiveDepth = modRate > 0 ? modDepth * stereoWidth : 0;
-    const swing = 0.35 * effectiveDepth;
-    const centerGain = 1.0 - swing;
+    const effDepth = modRate > 0.005 ? modDepth * stereoWidth : 0;
+    const swing = 0.35 * effDepth;
+    const center = 1.0 - swing;
     const modGainL = ctx.createGain();
     const modGainR = ctx.createGain();
     const lfoDepthL = ctx.createGain();
     const lfoDepthR = ctx.createGain();
-    modGainL.gain.setValueAtTime(centerGain, t0);
-    modGainR.gain.setValueAtTime(centerGain, t0);
+    modGainL.gain.setValueAtTime(center, t0);
+    modGainR.gain.setValueAtTime(center, t0);
     lfoDepthL.gain.setValueAtTime(swing, t0);
     lfoDepthR.gain.setValueAtTime(-swing, t0);
 
-    // ChannelMergerNode(2) natively routes input 0 -> Left and input 1 -> Right
-    // (per Web Audio spec, its per-input channelCount is fixed at 1 / explicit)
-    const merger = ctx.createChannelMerger(2);
+    const preMerger = ctx.createChannelMerger(2);
 
-    // Master gain (clickless linear ramp from 0 to target volume)
+    const norm = 1.0 / (0.5 * lowBoost + 0.5 + 0.5 * oct);
     const master = ctx.createGain();
     master.gain.setValueAtTime(0.0001, t0);
-    master.gain.linearRampToValueAtTime(Math.max(0.0001, vol), t0 + 0.04);
+    master.gain.linearRampToValueAtTime(Math.max(0.0001, vol * norm * 1.4), t0 + 0.05);
 
-    // Peak limiter before destination (-2 dBFS, 20:1)
-    const limiter = ctx.createDynamicsCompressor();
-    limiter.threshold.setValueAtTime(-2.0, t0);
-    limiter.knee.setValueAtTime(10.0, t0);
-    limiter.ratio.setValueAtTime(20.0, t0);
-    limiter.attack.setValueAtTime(0.001, t0);
-    limiter.release.setValueAtTime(0.1, t0);
-
-    // Dual-channel analysers wired in series on discrete L & R channels
-    const analyserL = ctx.createAnalyser();
-    const analyserR = ctx.createAnalyser();
-    analyserL.fftSize = 2048;
-    analyserR.fftSize = 2048;
-    analyserL.smoothingTimeConstant = 0.8;
-    analyserR.smoothingTimeConstant = 0.8;
-
-    // Connect oscillators -> base gains -> crossfeed matrix
     osc1.connect(g1);
     osc2.connect(g2);
     oscOct.connect(gOct);
@@ -165,44 +255,33 @@ export class WaveformAudioEngine {
     g1.connect(g1ToR);
     g2.connect(g2ToL);
     g2.connect(g2ToR);
-    gOct.connect(octToL);
-    gOct.connect(octToR);
 
-    // Matrix -> L/R modulation gains -> discrete merger inputs (0=L, 1=R)
     g1ToL.connect(modGainL);
     g2ToL.connect(modGainL);
-    octToL.connect(modGainL);
+    gOct.connect(modGainL);
 
     g1ToR.connect(modGainR);
     g2ToR.connect(modGainR);
-    octToR.connect(modGainR);
+    gOct.connect(modGainR);
 
-    // LFO modulation (anti-phase across L and R)
     lfo.connect(lfoDepthL);
     lfo.connect(lfoDepthR);
     lfoDepthL.connect(modGainL.gain);
     lfoDepthR.connect(modGainR.gain);
 
-    // In-series analysers -> discrete stereo merger inputs (0=L, 1=R)
-    modGainL.connect(analyserL);
-    modGainR.connect(analyserR);
-    analyserL.connect(merger, 0, 0);
-    analyserR.connect(merger, 0, 1);
+    modGainL.connect(preMerger, 0, 0);
+    modGainR.connect(preMerger, 0, 1);
 
-    // Merger -> Master -> Limiter -> Destination
-    merger.connect(master);
-    master.connect(limiter);
-    limiter.connect(ctx.destination);
+    preMerger.connect(master);
+    master.connect(out.hpf);
 
-    // Phase-coherent synchronized startup
     osc1.start(t0);
     osc2.start(t0);
     oscOct.start(t0);
     lfo.start(t0);
 
-    this.analyserL = analyserL;
-    this.analyserR = analyserR;
     this.nodes = {
+      type: 'native',
       osc1,
       osc2,
       oscOct,
@@ -214,57 +293,81 @@ export class WaveformAudioEngine {
       g1ToR,
       g2ToL,
       g2ToR,
-      octToL,
-      octToR,
       modGainL,
       modGainR,
       lfoDepthL,
       lfoDepthR,
-      merger,
+      preMerger,
       master,
-      limiter,
-      analyserL,
-      analyserR,
+      ...out,
     };
   }
 
-  updateParams(nextParams, isInitial = false) {
+  _smoothParam(param, value, t, tau = 0.03) {
+    param.cancelScheduledValues(t);
+    param.setTargetAtTime(value, t, tau);
+  }
+
+  updateParams(nextParams) {
     this.params = { ...this.params, ...nextParams };
     if (!this.ctx || !this.nodes || !this.isRunning) return;
 
     const t = this.ctx.currentTime;
-    const tau = isInitial ? 0.04 : 0.03;
-    const { carrier, beat, stereoWidth, modRate, modDepth, lowBoost, oct, vol } = this.params;
-    const { f1, f2 } = this.getFrequencies(carrier, beat);
+    const { stereoWidth, modRate, modDepth, lowBoost, oct, vol } = this.params;
+    const { f1, f2, fOct } = this.getFrequencies();
+    const profile = this.getProfile();
+
+    // Update hardware range passband filters cleanly
+    this._smoothParam(this.nodes.hpf.frequency, profile.hpfHz, t, 0.04);
+    this._smoothParam(this.nodes.lpf.frequency, profile.lpfHz, t, 0.04);
+
+    if (this.nodes.type === 'worklet') {
+      this.nodes.workletNode.port.postMessage({
+        type: 'params',
+        payload: {
+          f1,
+          f2,
+          fOct,
+          stereoWidth,
+          modRate,
+          modDepth,
+          lowBoost,
+          oct,
+          vol,
+          active: 1.0,
+        },
+      });
+      return;
+    }
+
+    // Native fallback update with cancelScheduledValues
     const n = this.nodes;
+    this._smoothParam(n.osc1.frequency, f1, t, 0.025);
+    this._smoothParam(n.osc2.frequency, f2, t, 0.025);
+    this._smoothParam(n.oscOct.frequency, fOct, t, 0.025);
 
-    n.osc1.frequency.setTargetAtTime(f1, t, tau);
-    n.osc2.frequency.setTargetAtTime(f2, t, tau);
-    n.oscOct.frequency.setTargetAtTime(carrier * 2, t, tau);
+    this._smoothParam(n.g1.gain, 0.5 * lowBoost, t, 0.03);
+    this._smoothParam(n.g2.gain, 0.5, t, 0.03);
+    this._smoothParam(n.gOct.gain, 0.5 * oct, t, 0.03);
 
-    n.g1.gain.setTargetAtTime(0.5 * lowBoost, t, tau);
-    n.g2.gain.setTargetAtTime(0.5, t, tau);
-    n.gOct.gain.setTargetAtTime(oct, t, tau);
-
-    // Stereo width crossfeed (0 = mono sum, 1 = pure binaural)
     const direct = 0.5 + 0.5 * stereoWidth;
     const cross = 0.5 * (1 - stereoWidth);
-    n.g1ToL.gain.setTargetAtTime(direct, t, tau);
-    n.g1ToR.gain.setTargetAtTime(cross, t, tau);
-    n.g2ToR.gain.setTargetAtTime(direct, t, tau);
-    n.g2ToL.gain.setTargetAtTime(cross, t, tau);
+    this._smoothParam(n.g1ToL.gain, direct, t, 0.03);
+    this._smoothParam(n.g1ToR.gain, cross, t, 0.03);
+    this._smoothParam(n.g2ToR.gain, direct, t, 0.03);
+    this._smoothParam(n.g2ToL.gain, cross, t, 0.03);
 
-    // Anti-phase stereo spatial LFO modulation (scaled by stereoWidth so mono mode stays steady)
-    const effectiveDepth = modRate > 0 ? modDepth * stereoWidth : 0;
-    const swing = 0.35 * effectiveDepth;
-    const centerGain = 1.0 - swing;
-    n.lfo.frequency.setTargetAtTime(Math.max(0.01, modRate), t, tau);
-    n.modGainL.gain.setTargetAtTime(centerGain, t, tau);
-    n.modGainR.gain.setTargetAtTime(centerGain, t, tau);
-    n.lfoDepthL.gain.setTargetAtTime(swing, t, tau);
-    n.lfoDepthR.gain.setTargetAtTime(-swing, t, tau);
+    const effDepth = modRate > 0.005 ? modDepth * stereoWidth : 0;
+    const swing = 0.35 * effDepth;
+    const center = 1.0 - swing;
+    this._smoothParam(n.lfo.frequency, Math.max(0.01, modRate), t, 0.03);
+    this._smoothParam(n.modGainL.gain, center, t, 0.03);
+    this._smoothParam(n.modGainR.gain, center, t, 0.03);
+    this._smoothParam(n.lfoDepthL.gain, swing, t, 0.03);
+    this._smoothParam(n.lfoDepthR.gain, -swing, t, 0.03);
 
-    n.master.gain.setTargetAtTime(Math.max(0, vol), t, isInitial ? 0.05 : tau);
+    const norm = 1.0 / (0.5 * lowBoost + 0.5 + 0.5 * oct);
+    this._smoothParam(n.master.gain, Math.max(0, vol * norm * 1.4), t, 0.035);
   }
 
   async stop() {
@@ -276,24 +379,50 @@ export class WaveformAudioEngine {
     this.nodes = null;
 
     if (ctx && nodes) {
-      const t = ctx.currentTime;
-      try {
-        nodes.master.gain.cancelScheduledValues(t);
-        nodes.master.gain.setValueAtTime(nodes.master.gain.value, t);
-        nodes.master.gain.linearRampToValueAtTime(0.0001, t + 0.06);
-      } catch {
-        // Ignore ramp error if context is already closing
+      if (nodes.type === 'worklet') {
+        try {
+          nodes.workletNode.port.postMessage({
+            type: 'params',
+            payload: { active: 0.0 },
+          });
+        } catch {
+          // Ignore if port closed
+        }
+        await new Promise((resolve) => setTimeout(resolve, 90));
+        try {
+          nodes.workletNode.disconnect();
+        } catch {
+          // Ignore
+        }
+      } else {
+        const t = ctx.currentTime;
+        try {
+          nodes.master.gain.cancelScheduledValues(t);
+          nodes.master.gain.setValueAtTime(nodes.master.gain.value, t);
+          nodes.master.gain.linearRampToValueAtTime(0.0001, t + 0.06);
+        } catch {
+          // Ignore
+        }
+        await new Promise((resolve) => setTimeout(resolve, 80));
+        for (const osc of [nodes.osc1, nodes.osc2, nodes.oscOct, nodes.lfo]) {
+          try {
+            osc.stop();
+            osc.disconnect();
+          } catch {
+            // Ignore
+          }
+        }
       }
 
-      await new Promise((resolve) => setTimeout(resolve, 75));
-
-      for (const osc of [nodes.osc1, nodes.osc2, nodes.oscOct, nodes.lfo]) {
-        try {
-          osc.stop();
-          osc.disconnect();
-        } catch {
-          // Ignore already stopped oscillators
-        }
+      try {
+        nodes.hpf.disconnect();
+        nodes.lpf.disconnect();
+        nodes.splitter.disconnect();
+        nodes.analyserL.disconnect();
+        nodes.analyserR.disconnect();
+        nodes.merger.disconnect();
+      } catch {
+        // Ignore
       }
 
       try {
@@ -301,12 +430,12 @@ export class WaveformAudioEngine {
           await ctx.suspend();
         }
       } catch {
-        // Ignore suspend error
+        // Ignore
       }
     }
 
     if (typeof this.onStateChange === 'function') {
-      this.onStateChange(this.ctx ? this.ctx.state : 'closed', this.isRunning);
+      this.onStateChange(this.ctx ? this.ctx.state : 'closed', this.isRunning, this.engineMode);
     }
   }
 

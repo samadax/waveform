@@ -1,6 +1,8 @@
 /**
  * HiDPI Dual-Channel Stereo Oscilloscope & XY Phase Visualizer
- * Supports: 'split' (L/R), 'overlay' (L+R), and 'xy' (Lissajous stereo phase)
+ * - Zero canvas shadowBlur (eliminates mobile GPU compositing stalls & audio stutter)
+ * - 30 fps analyser copy throttle on mobile / reduced-motion, 60 fps on desktop
+ * - Supports: 'split' (L/R), 'overlay' (L+R), and 'xy' (Lissajous stereo phase)
  */
 
 export class WaveformVisualizer {
@@ -15,10 +17,12 @@ export class WaveformVisualizer {
     this.width = 0;
     this.height = 0;
     this.reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    this.isMobile = window.matchMedia('(max-width: 959px)').matches;
 
     this._resize();
     this._ro = new ResizeObserver(() => {
       this._resize();
+      this.isMobile = window.matchMedia('(max-width: 959px)').matches;
       if (!this.rafId) this.drawIdle();
     });
     this._ro.observe(this.canvas.parentElement || this.canvas);
@@ -49,7 +53,7 @@ export class WaveformVisualizer {
 
     if (this.rafId) cancelAnimationFrame(this.rafId);
     let lastDraw = 0;
-    const minInterval = this.reducedMotion ? 33 : 0; // 30fps calm scope if OS disables animations, 60fps otherwise
+    const minInterval = (this.reducedMotion || this.isMobile) ? 33 : 0; // <=30fps on mobile/reduced-motion
     const loop = (ts) => {
       if (!minInterval || ts - lastDraw >= minInterval) {
         this._drawFrame();
@@ -76,7 +80,6 @@ export class WaveformVisualizer {
 
     ctx.clearRect(0, 0, w, h);
 
-    // Subtle oscilloscope graticule
     ctx.strokeStyle = 'rgba(148, 163, 184, 0.1)';
     ctx.lineWidth = 1;
     ctx.beginPath();
@@ -94,7 +97,6 @@ export class WaveformVisualizer {
     }
     ctx.stroke();
 
-    // Center axis
     ctx.strokeStyle = 'rgba(148, 163, 184, 0.22)';
     ctx.beginPath();
     if (this.mode === 'split') {
@@ -131,24 +133,24 @@ export class WaveformVisualizer {
   _drawWave(buf, startIdx, count, centerY, amp, color) {
     const ctx = this.ctx;
     const w = this.width;
-    ctx.save();
+    // Decimate slightly on mobile for fast, crisp 2px vector strokes without GPU shadowBlur
+    const stride = this.isMobile ? 2 : 1;
+    const pts = Math.floor(count / stride);
+    const stepX = w / Math.max(1, pts - 1);
+
     ctx.strokeStyle = color;
     ctx.lineWidth = 2;
     ctx.lineJoin = 'round';
-    ctx.shadowColor = color;
-    ctx.shadowBlur = 6;
     ctx.beginPath();
 
-    const stepX = w / (count - 1);
-    for (let i = 0; i < count; i++) {
-      const sample = buf[startIdx + i] || 0;
-      const x = i * stepX;
+    for (let p = 0; p < pts; p++) {
+      const sample = buf[startIdx + p * stride] || 0;
+      const x = p * stepX;
       const y = centerY - sample * amp;
-      if (i === 0) ctx.moveTo(x, y);
+      if (p === 0) ctx.moveTo(x, y);
       else ctx.lineTo(x, y);
     }
     ctx.stroke();
-    ctx.restore();
   }
 
   _drawXY() {
@@ -159,17 +161,10 @@ export class WaveformVisualizer {
     const cy = h * 0.5;
     const radius = Math.min(w, h) * 0.44;
     const count = Math.min(this.bufL.length, 1024);
+    const stride = this.isMobile ? 2 : 1;
 
-    ctx.save();
-    ctx.strokeStyle = '#34d399';
-    ctx.lineWidth = 1.8;
-    ctx.shadowColor = '#34d399';
-    ctx.shadowBlur = 8;
-    ctx.beginPath();
-
-    // Auto-scale gently so low volumes remain visible
     let peak = 0.08;
-    for (let i = 0; i < count; i++) {
+    for (let i = 0; i < count; i += 4) {
       const a = Math.abs(this.bufL[i]);
       const b = Math.abs(this.bufR[i]);
       if (a > peak) peak = a;
@@ -177,14 +172,17 @@ export class WaveformVisualizer {
     }
     const scale = radius / Math.min(1, peak * 1.15);
 
-    for (let i = 0; i < count; i++) {
+    ctx.strokeStyle = '#34d399';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+
+    for (let i = 0; i < count; i += stride) {
       const x = cx + this.bufL[i] * scale;
       const y = cy - this.bufR[i] * scale;
       if (i === 0) ctx.moveTo(x, y);
       else ctx.lineTo(x, y);
     }
     ctx.stroke();
-    ctx.restore();
   }
 
   _drawFrame() {
@@ -203,9 +201,8 @@ export class WaveformVisualizer {
     const trigR = this.mode === 'split' ? this._findTrigger(this.bufR) : trigL;
     const samplesToShow = Math.floor(this.bufL.length / 2);
 
-    // Gentle auto-gain for clean visual amplitude even at low master volume
-    let peak = 0.12;
-    for (let i = 0; i < samplesToShow; i += 4) {
+    let peak = 0.1;
+    for (let i = 0; i < samplesToShow; i += 8) {
       const l = Math.abs(this.bufL[trigL + i]);
       const r = Math.abs(this.bufR[trigR + i]);
       if (l > peak) peak = l;
@@ -218,11 +215,10 @@ export class WaveformVisualizer {
       this._drawWave(this.bufL, trigL, samplesToShow, this.height * 0.25, amp, '#38bdf8');
       this._drawWave(this.bufR, trigR, samplesToShow, this.height * 0.75, amp, '#f472b6');
 
-      // Channel labels
       this.ctx.font = '600 11px ui-monospace, SFMono-Regular, monospace';
-      this.ctx.fillStyle = 'rgba(56, 189, 248, 0.85)';
+      this.ctx.fillStyle = 'rgba(56, 189, 248, 0.9)';
       this.ctx.fillText('L', 8, 16);
-      this.ctx.fillStyle = 'rgba(244, 114, 182, 0.85)';
+      this.ctx.fillStyle = 'rgba(244, 114, 182, 0.9)';
       this.ctx.fillText('R', 8, this.height * 0.5 + 16);
     } else {
       const amp = this.height * 0.38 * norm;

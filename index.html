@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
   <meta name="theme-color" content="#090b10">
-  <meta name="description" content="Deep-Bass Harmonic & Binaural Entrainment Lab with stereo modulation for headphones and real-time dual-channel waveform display for PC and mobile.">
+  <meta name="description" content="Deep-Bass Harmonic & Binaural Entrainment Lab with AudioWorklet DSP, exact octave carrier matching, stereo headphone modulation, and limited-range speaker profiles.">
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
@@ -21,7 +21,7 @@
         <span class="status-dot" id="statusDot" aria-hidden="true"></span>
         <div>
           <h1>Waveform Lab</h1>
-          <p class="subtitle">Deep-Bass Harmonic &amp; Stereo Entrainment (50–650 Hz)</p>
+          <p class="subtitle">Clean AudioWorklet Stereo &amp; Octave-Locked Entrainment</p>
         </div>
       </div>
 
@@ -43,7 +43,7 @@
     </header>
 
     <main class="studio-grid">
-      <!-- Left / Primary Column: Oscilloscope & Presets -->
+      <!-- Left / Primary Column: Oscilloscope, Hardware Profile & Presets -->
       <div class="studio-primary">
         <section class="card scope-card" aria-label="Real-time waveform display">
           <div class="scope-header">
@@ -64,29 +64,53 @@
           </div>
           <div class="scope-footer">
             <span class="engine-state" id="engineStateDesktop">Stopped</span>
-            <span class="kbd-hints">Shortcuts: <kbd>Space</kbd> Start/Stop · <kbd>1</kbd>–<kbd>4</kbd> Presets · <kbd>H</kbd>/<kbd>S</kbd> Mode</span>
-            <span class="safety-tag">Limiter −2 dBFS</span>
+            <span class="kbd-hints">Shortcuts: <kbd>Space</kbd> Start/Stop · <kbd>[</kbd>/<kbd>]</kbd> Octave · <kbd>1</kbd>–<kbd>4</kbd> Presets</span>
+            <span class="safety-tag" id="safetyTagDesktop">Clean DSP · −1.5 dBFS</span>
           </div>
         </section>
 
+        <!-- Hardware Range Profile (for low-quality speakers / earbuds / studio) -->
+        <section class="card profile-card" aria-label="Hardware range profile">
+          <div class="section-title-row">
+            <span class="section-title">Speaker / Headphone Range</span>
+            <span class="pill-note" id="profileRangeBadge">50–650 Hz</span>
+          </div>
+          <div class="profile-grid" role="group" aria-label="Hardware range profile">
+            <button type="button" class="profile-btn active" data-profile="studio" aria-pressed="true">
+              <span class="profile-name">Full-Range</span>
+              <span class="profile-sub">50–650 Hz · Studio</span>
+            </button>
+            <button type="button" class="profile-btn" data-profile="earbuds" aria-pressed="false">
+              <span class="profile-name">Earbuds</span>
+              <span class="profile-sub">110–650 Hz · Safe Bass</span>
+            </button>
+            <button type="button" class="profile-btn" data-profile="phone" aria-pressed="false">
+              <span class="profile-name">Phone Speaker</span>
+              <span class="profile-sub">210–650 Hz · Anti-Rattle</span>
+            </button>
+          </div>
+          <p class="profile-desc" id="profileDesc">50–650 Hz · Deep bass headphones &amp; monitors</p>
+        </section>
+
+        <!-- Target Beat Presets -->
         <section class="card presets-card" aria-label="Frequency presets">
-          <div class="section-title">Presets</div>
+          <div class="section-title">Target Beat Presets (Auto Octave Match)</div>
           <div class="preset-grid" id="presetGrid">
             <button type="button" class="preset-btn active" data-carrier="62.64" data-beat="7.83">
               <span class="preset-beat">7.83 Hz</span>
-              <span class="preset-carrier">62.64 Hz · Bass</span>
+              <span class="preset-carrier">Schumann · 2ⁿ Match</span>
             </button>
             <button type="button" class="preset-btn" data-carrier="80.80" data-beat="10.10">
               <span class="preset-beat">10.10 Hz</span>
-              <span class="preset-carrier">80.80 Hz · Bass</span>
+              <span class="preset-carrier">Alpha · 2ⁿ Match</span>
             </button>
             <button type="button" class="preset-btn" data-carrier="112.80" data-beat="14.10">
               <span class="preset-beat">14.10 Hz</span>
-              <span class="preset-carrier">112.80 Hz · Bass</span>
+              <span class="preset-carrier">SMR · 2ⁿ Match</span>
             </button>
             <button type="button" class="preset-btn" data-carrier="125.28" data-beat="7.83">
-              <span class="preset-beat">7.83 Hz</span>
-              <span class="preset-carrier">125.28 Hz · x16</span>
+              <span class="preset-beat">7.83 Hz (×16)</span>
+              <span class="preset-carrier">125.28 Hz · Mid-Bass</span>
             </button>
           </div>
         </section>
@@ -95,22 +119,37 @@
       <!-- Right / Rack Column: Controls -->
       <div class="studio-controls">
         <section class="card controls-card" aria-label="Frequency controls">
-          <div class="section-title">Oscillators</div>
-
-          <div class="control-group">
-            <div class="control-label">
-              <label for="carrier">Carrier Frequency</label>
-              <output for="carrier" id="cVal">62.64 Hz</output>
+          <div class="section-title-row">
+            <span class="section-title">Oscillators &amp; Carrier Lock</span>
+            <div class="lock-modes" role="group" aria-label="Carrier lock mode">
+              <button type="button" class="mini-btn active" data-lock="octave" aria-pressed="true" title="Exact powers of 2 octaves">2ⁿ Octave</button>
+              <button type="button" class="mini-btn" data-lock="harmonic" aria-pressed="false" title="Octaves + clean prime harmonics">Harmonic</button>
+              <button type="button" class="mini-btn" data-lock="free" aria-pressed="false" title="Continuous free tuning">Free</button>
             </div>
-            <input id="carrier" type="range" min="50" max="650" step="0.01" value="62.64" aria-label="Carrier frequency in Hertz">
           </div>
 
           <div class="control-group">
             <div class="control-label">
-              <label for="beat">Beat / Pulse Frequency</label>
+              <label for="beat">Target Beat / Pulse</label>
               <output for="beat" id="bVal">7.83 Hz</output>
             </div>
-            <input id="beat" type="range" min="0" max="30" step="0.01" value="7.83" aria-label="Beat frequency in Hertz">
+            <input id="beat" type="range" min="1" max="30" step="0.01" value="7.83" aria-label="Target beat frequency in Hertz">
+          </div>
+
+          <div class="control-group">
+            <div class="control-label">
+              <label for="carrier">Carrier Frequency</label>
+              <div class="carrier-value-wrap">
+                <span class="match-tag" id="matchBadge">×8 (2^3 Octave)</span>
+                <output for="carrier" id="cVal">62.64 Hz</output>
+              </div>
+            </div>
+            <div class="stepper-row">
+              <button type="button" class="step-btn" id="btnPrevMatch" title="Jump to lower exact match ([)">◀ Lower</button>
+              <div class="match-dots" id="matchList" aria-label="Available exact carrier matches"></div>
+              <button type="button" class="step-btn" id="btnNextMatch" title="Jump to higher exact match (])">Higher ▶</button>
+            </div>
+            <input id="carrier" type="range" min="50" max="650" step="0.01" value="62.64" aria-label="Carrier frequency in Hertz">
           </div>
         </section>
 
@@ -175,11 +214,11 @@
       </div>
     </main>
 
-    <!-- Sticky Mobile Transport Bar (hidden on Desktop where header button is used) -->
+    <!-- Sticky Mobile Transport Bar -->
     <footer class="transport-bar">
       <div class="transport-meta">
         <span class="engine-state" id="engineState">Stopped</span>
-        <span class="safety-tag">Limiter −2 dBFS</span>
+        <span class="safety-tag" id="safetyTagMobile">Clean DSP · −1.5 dBFS</span>
       </div>
       <button type="button" class="play-btn" id="playToggle" aria-pressed="false">
         <span class="play-icon" id="playIcon" aria-hidden="true">▶</span>
