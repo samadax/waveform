@@ -1,0 +1,17 @@
+{
+  "name": "Waveform — Deep-Bass Stereo & Binaural Lab",
+  "short_name": "Waveform Lab",
+  "description": "Deep-bass harmonic and binaural entrainment synthesizer with stereo headphone modulation and real-time dual-channel oscilloscope.",
+  "start_url": "./index.html",
+  "display": "standalone",
+  "background_color": "#090b10",
+  "theme_color": "#090b10",
+  "icons": [
+    {
+      "src": "./assets/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

@@ -1,0 +1,195 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <meta name="theme-color" content="#090b10">
+  <meta name="description" content="Deep-Bass Harmonic & Binaural Entrainment Lab with stereo modulation for headphones and real-time dual-channel waveform display for PC and mobile.">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <title>Waveform — Deep-Bass Stereo &amp; Binaural Lab</title>
+  <link rel="manifest" href="manifest.json">
+  <link rel="icon" type="image/svg+xml" href="assets/icon.svg">
+  <link rel="apple-touch-icon" href="assets/icon.svg">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div class="app-shell">
+    <header class="app-header">
+      <div class="brand">
+        <span class="status-dot" id="statusDot" aria-hidden="true"></span>
+        <div>
+          <h1>Waveform Lab</h1>
+          <p class="subtitle">Deep-Bass Harmonic &amp; Stereo Entrainment (50–650 Hz)</p>
+        </div>
+      </div>
+
+      <div class="header-actions">
+        <div class="mode-switch" role="group" aria-label="Output mode">
+          <button type="button" class="chip active" id="btnHeadphones" aria-pressed="true" title="True binaural stereo separation for headphones">
+            Headphones
+          </button>
+          <button type="button" class="chip" id="btnSpeakers" aria-pressed="false" title="Mono-summed acoustic beat for speakers">
+            Speakers
+          </button>
+        </div>
+
+        <button type="button" class="play-btn desktop-play-btn" id="playToggleDesktop" aria-pressed="false">
+          <span class="play-icon" id="playIconDesktop" aria-hidden="true">▶</span>
+          <span id="playLabelDesktop">Start</span>
+        </button>
+      </div>
+    </header>
+
+    <main class="studio-grid">
+      <!-- Left / Primary Column: Oscilloscope & Presets -->
+      <div class="studio-primary">
+        <section class="card scope-card" aria-label="Real-time waveform display">
+          <div class="scope-header">
+            <div class="channel-readout">
+              <span class="badge badge-left">L <strong id="freqL">58.73</strong> Hz</span>
+              <span class="badge badge-right">R <strong id="freqR">66.56</strong> Hz</span>
+              <span class="badge badge-beat">Δ <strong id="beatReadout">7.83</strong> Hz</span>
+            </div>
+            <div class="scope-modes" role="group" aria-label="Oscilloscope view mode">
+              <button type="button" class="mini-btn active" data-scope="split" aria-pressed="true">L / R</button>
+              <button type="button" class="mini-btn" data-scope="overlay" aria-pressed="false">Overlay</button>
+              <button type="button" class="mini-btn" data-scope="xy" aria-pressed="false">XY</button>
+            </div>
+          </div>
+          <div class="canvas-wrap">
+            <canvas id="waveformCanvas" aria-label="Live stereo audio waveform"></canvas>
+            <div class="scope-overlay-label" id="scopeHint">Press Start (or Space) to launch stereo DSP</div>
+          </div>
+          <div class="scope-footer">
+            <span class="engine-state" id="engineStateDesktop">Stopped</span>
+            <span class="kbd-hints">Shortcuts: <kbd>Space</kbd> Start/Stop · <kbd>1</kbd>–<kbd>4</kbd> Presets · <kbd>H</kbd>/<kbd>S</kbd> Mode</span>
+            <span class="safety-tag">Limiter −2 dBFS</span>
+          </div>
+        </section>
+
+        <section class="card presets-card" aria-label="Frequency presets">
+          <div class="section-title">Presets</div>
+          <div class="preset-grid" id="presetGrid">
+            <button type="button" class="preset-btn active" data-carrier="62.64" data-beat="7.83">
+              <span class="preset-beat">7.83 Hz</span>
+              <span class="preset-carrier">62.64 Hz · Bass</span>
+            </button>
+            <button type="button" class="preset-btn" data-carrier="80.80" data-beat="10.10">
+              <span class="preset-beat">10.10 Hz</span>
+              <span class="preset-carrier">80.80 Hz · Bass</span>
+            </button>
+            <button type="button" class="preset-btn" data-carrier="112.80" data-beat="14.10">
+              <span class="preset-beat">14.10 Hz</span>
+              <span class="preset-carrier">112.80 Hz · Bass</span>
+            </button>
+            <button type="button" class="preset-btn" data-carrier="125.28" data-beat="7.83">
+              <span class="preset-beat">7.83 Hz</span>
+              <span class="preset-carrier">125.28 Hz · x16</span>
+            </button>
+          </div>
+        </section>
+      </div>
+
+      <!-- Right / Rack Column: Controls -->
+      <div class="studio-controls">
+        <section class="card controls-card" aria-label="Frequency controls">
+          <div class="section-title">Oscillators</div>
+
+          <div class="control-group">
+            <div class="control-label">
+              <label for="carrier">Carrier Frequency</label>
+              <output for="carrier" id="cVal">62.64 Hz</output>
+            </div>
+            <input id="carrier" type="range" min="50" max="650" step="0.01" value="62.64" aria-label="Carrier frequency in Hertz">
+          </div>
+
+          <div class="control-group">
+            <div class="control-label">
+              <label for="beat">Beat / Pulse Frequency</label>
+              <output for="beat" id="bVal">7.83 Hz</output>
+            </div>
+            <input id="beat" type="range" min="0" max="30" step="0.01" value="7.83" aria-label="Beat frequency in Hertz">
+          </div>
+        </section>
+
+        <section class="card controls-card" aria-label="Stereo modulation controls">
+          <div class="section-title-row">
+            <span class="section-title">Stereo Modulation</span>
+            <span class="pill-note" id="stereoModeLabel">Binaural + Spatial LFO</span>
+          </div>
+
+          <div class="control-group">
+            <div class="control-label">
+              <label for="stereoWidth">Stereo Width (Mono ↔ Binaural)</label>
+              <output for="stereoWidth" id="wVal">100%</output>
+            </div>
+            <input id="stereoWidth" type="range" min="0" max="1" step="0.01" value="1" aria-label="Stereo width from mono to full binaural">
+          </div>
+
+          <div class="control-group">
+            <div class="control-label">
+              <label for="modRate">Spatial LFO Rate</label>
+              <output for="modRate" id="mrVal">0.15 Hz</output>
+            </div>
+            <input id="modRate" type="range" min="0" max="2" step="0.01" value="0.15" aria-label="Stereo spatial modulation rate in Hertz">
+          </div>
+
+          <div class="control-group">
+            <div class="control-label">
+              <label for="modDepth">Spatial LFO Depth</label>
+              <output for="modDepth" id="mdVal">35%</output>
+            </div>
+            <input id="modDepth" type="range" min="0" max="1" step="0.01" value="0.35" aria-label="Stereo spatial modulation depth">
+          </div>
+        </section>
+
+        <section class="card controls-card" aria-label="Tone and output controls">
+          <div class="section-title">Tone &amp; Output</div>
+
+          <div class="control-group">
+            <div class="control-label">
+              <label for="lowBoost">Lower Tone Boost</label>
+              <output for="lowBoost" id="lVal">1.00×</output>
+            </div>
+            <input id="lowBoost" type="range" min="0.8" max="1.6" step="0.05" value="1.00" aria-label="Lower tone speaker roll-off boost">
+          </div>
+
+          <div class="control-group">
+            <div class="control-label">
+              <label for="oct">Upper Octave Warmth (+1 oct)</label>
+              <output for="oct" id="oVal">0.00</output>
+            </div>
+            <input id="oct" type="range" min="0" max="0.25" step="0.01" value="0.00" aria-label="Upper octave warmth level">
+          </div>
+
+          <div class="control-group">
+            <div class="control-label">
+              <label for="vol">Master Volume</label>
+              <output for="vol" id="vVal">50%</output>
+            </div>
+            <input id="vol" type="range" min="0" max="0.5" step="0.01" value="0.25" aria-label="Master volume">
+          </div>
+        </section>
+      </div>
+    </main>
+
+    <!-- Sticky Mobile Transport Bar (hidden on Desktop where header button is used) -->
+    <footer class="transport-bar">
+      <div class="transport-meta">
+        <span class="engine-state" id="engineState">Stopped</span>
+        <span class="safety-tag">Limiter −2 dBFS</span>
+      </div>
+      <button type="button" class="play-btn" id="playToggle" aria-pressed="false">
+        <span class="play-icon" id="playIcon" aria-hidden="true">▶</span>
+        <span id="playLabel">Start</span>
+      </button>
+    </footer>
+  </div>
+
+  <div class="sr-only" id="liveRegion" aria-live="polite"></div>
+
+  <script type="module" src="js/app.js"></script>
+</body>
+</html>

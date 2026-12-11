@@ -1,0 +1,74 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8"><title>Bass Harmonic & Entrainment Lab</title>
+<style>body{font-family:monospace;background:#111;color:#eee;padding:2rem;max-width:560px}button{margin:4px;padding:8px 12px;cursor:pointer}input{width:100%}small{color:#aaa}</style>
+</head>
+<body>
+<h3>Deep-Bass Entrainment Lab (50 Hz – 650 Hz)</h3>
+<div>
+  <button onclick="setPreset(62.64, 7.83)">7.83 Hz @ 62.64 Hz (Bass)</button>
+  <button onclick="setPreset(80.80, 10.10)">10.1 Hz @ 80.80 Hz (Bass)</button>
+  <button onclick="setPreset(112.80, 14.10)">14.1 Hz @ 112.80 Hz (Bass)</button>
+  <button onclick="setPreset(125.28, 7.83)">7.83 Hz @ 125.28 Hz (x16)</button>
+</div><br>
+
+<label>Carrier (Hz): <span id="cVal">62.64</span></label>
+<input id="carrier" type="range" min="50" max="650" step="0.01" value="62.64">
+
+<label>Beat / Pulse (Hz): <span id="bVal">7.83</span> <small>(<span id="pair">58.73 + 66.56 Hz</span>)</small></label>
+<input id="beat" type="range" min="0" max="30" step="0.01" value="7.83">
+
+<label>Lower Tone Boost (compensate speaker roll-off): <span id="lVal">1.00</span>x</label>
+<input id="lowBoost" type="range" min="0.8" max="1.6" step="0.05" value="1.00">
+
+<label>Upper Octave Warmth (+1 oct steady): <span id="oVal">0.00</span></label>
+<input id="oct" type="range" min="0" max="0.25" step="0.01" value="0.00">
+
+<label>Master Volume: <span id="vVal">0.25</span></label>
+<input id="vol" type="range" min="0" max="0.5" step="0.01" value="0.25"><br><br>
+
+<button onclick="start()">Start</button>
+<button onclick="stop()">Stop</button>
+
+<script>
+let ctx, osc1, osc2, oscOct, g1, g2, gOct, master;
+const el = id => document.getElementById(id);
+
+function update() {
+  const c = +el('carrier').value, b = +el('beat').value, lb = +el('lowBoost').value, o = +el('oct').value, v = +el('vol').value;
+  const f1 = Math.max(20, c - b/2), f2 = c + b/2;
+  el('cVal').textContent = c.toFixed(2);
+  el('bVal').textContent = b.toFixed(2);
+  el('pair').textContent = `${f1.toFixed(2)} + ${f2.toFixed(2)} Hz`;
+  el('lVal').textContent = lb.toFixed(2);
+  el('oVal').textContent = o.toFixed(2);
+  el('vVal').textContent = v.toFixed(2);
+  if (ctx) {
+    const t = ctx.currentTime;
+    osc1.frequency.setTargetAtTime(f1, t, 0.05);
+    osc2.frequency.setTargetAtTime(f2, t, 0.05);
+    oscOct.frequency.setTargetAtTime(c * 2, t, 0.05);
+    g1.gain.setTargetAtTime(0.5 * lb, t, 0.05);
+    g2.gain.setTargetAtTime(0.5, t, 0.05);
+    gOct.gain.setTargetAtTime(o, t, 0.05);
+    master.gain.setTargetAtTime(v, t, 0.05);
+  }
+}
+function setPreset(c, b) { el('carrier').value = c; el('beat').value = b; update(); }
+function start() {
+  stop();
+  ctx = new (window.AudioContext || window.webkitAudioContext)();
+  osc1 = ctx.createOscillator(); osc2 = ctx.createOscillator(); oscOct = ctx.createOscillator();
+  g1 = ctx.createGain(); g2 = ctx.createGain(); gOct = ctx.createGain(); master = ctx.createGain();
+  osc1.connect(g1).connect(master);
+  osc2.connect(g2).connect(master);
+  oscOct.connect(gOct).connect(master);
+  master.connect(ctx.destination);
+  update(); osc1.start(); osc2.start(); oscOct.start();
+}
+function stop() { if (ctx) { ctx.close(); ctx = null; } }
+['carrier','beat','lowBoost','oct','vol'].forEach(id => el(id).addEventListener('input', update));
+</script>
+</body>
+</html>
